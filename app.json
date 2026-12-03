@@ -1,13 +1,17 @@
 {
   "expo": {
-    "name": "hkdaily",
+    "name": "每日香港",
     "slug": "hkdaily",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": false,
+      "bundleIdentifier": "com.mansing113.hkdaily",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "用你嘅位置揀最近嘅天文台氣象站，顯示你附近嘅天氣。"
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -20,6 +24,16 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      "expo-web-browser",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "用你嘅位置揀最近嘅天文台氣象站，顯示你附近嘅天氣。"
+        }
+      ],
+      "expo-notifications"
+    ]
   }
 }
