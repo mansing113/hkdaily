@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import { MarketQuote } from './api/finance';
 import { NewsItem } from './api/news';
+import { StopEtaResult, fmtEta, mtrLineName, operatorLabel } from './api/transport';
 import { Warning, WeatherBundle, warningLevel } from './api/weather';
 import { Lang, t } from './i18n';
 import { BriefingStyle, LlmProvider, Settings } from './store';
@@ -19,7 +20,65 @@ export type BriefingInput = {
   world: NewsItem[];
   finance: NewsItem[];
   markets: MarketQuote[] | null;
+  etas?: StopEtaResult[];
 };
+
+/** 綜合氣溫、溫差、降雨、警告、UV、AQHI 生成實用「出門一句話提點」 */
+export function buildOutingTip(w: WeatherBundle, lang: Lang): string {
+  const td = w.today;
+  const tips: string[] = [];
+  const tc = w.warnings.find((x) => x.group === 'WTCSGNL' || x.code.startsWith('TC'));
+  const rain = w.warnings.find((x) => x.group === 'WRAIN' || x.code.startsWith('WRAIN'));
+  const tcLv = tc ? warningLevel(tc.code) : 0;
+  const rainLv = rain ? warningLevel(rain.code) : 0;
+
+  if (tcLv >= 8 || rainLv >= 2) {
+    tips.push(lang === 'tc' ? '現正懸掛強烈風暴或紅黑雨警告，如非必要切勿外出' : 'Severe storm or red/black rainstorm warning in force; stay indoors');
+  } else if (rainLv >= 1 || (td.rainMm ?? 0) > 0 || /雨|rain|shower/i.test(td.forecastDesc)) {
+    tips.push(lang === 'tc' ? '今日有雨，出門記得帶遮' : 'Rain expected today, bring an umbrella');
+  }
+
+  const hi = td.max ?? td.temp;
+  const lo = td.min ?? td.temp;
+  if (hi !== undefined && hi >= 32) {
+    tips.push(lang === 'tc' ? '天氣酷熱，著輕便衫同多飲水' : 'Very hot; dress lightly and stay hydrated');
+  } else if (lo !== undefined && lo <= 14) {
+    tips.push(lang === 'tc' ? '天氣寒冷，記得著夠保暖衣物' : 'Cold weather; wear warm layers');
+  } else if (hi !== undefined && lo !== undefined && hi - lo >= 6) {
+    tips.push(lang === 'tc' ? '早晚溫差較大，建議帶件薄褸' : 'Wide temperature swing; bring a light jacket');
+  }
+
+  if (td.uv && Number(td.uv.value) >= 6) {
+    tips.push(lang === 'tc' ? '紫外線偏高，注意防曬' : 'High UV; use sun protection');
+  }
+  const aqhiNum = td.aqhi ? parseInt(td.aqhi.value, 10) : 0;
+  if (aqhiNum >= 7) {
+    tips.push(lang === 'tc' ? '空氣質素較差，建議戴口罩減少戶外劇烈運動' : 'Poor air quality; wear a mask and limit strenuous outdoor activity');
+  }
+
+  if (!tips.length) {
+    return lang === 'tc' ? '今日天氣整體舒適，放心出門，祝你有愉快一日！' : 'Weather looks comfortable today. Have a great day out!';
+  }
+  return lang === 'tc' ? `${tips.slice(0, 3).join('；')}。` : `${tips.slice(0, 3).join('. ')}.`;
+}
+
+function etaSpeechLine(lang: Lang, etas?: StopEtaResult[]): string | null {
+  if (!etas?.length) return null;
+  const lines = etas
+    .filter((r) => !r.error && r.entries.length > 0)
+    .slice(0, 3)
+    .map((r) => {
+      const s = r.stop;
+      const e = r.entries[0];
+      const name = s.operator === 'mtr' ? mtrLineName(s.route, lang) : `${operatorLabel(s.operator, lang)}${s.route}`;
+      const stopName = lang === 'tc' ? s.stopNameTc : s.stopNameEn;
+      return lang === 'tc'
+        ? `${name}${stopName}往${e.dest}，${fmtEta(e, lang)}`
+        : `${name} at ${stopName} to ${e.dest}, ${fmtEta(e, lang)}`;
+    });
+  if (!lines.length) return null;
+  return lang === 'tc' ? `交通方面，${lines.join('；')}。` : `Transit: ${lines.join('; ')}.`;
+}
 
 const r1 = (n: number) => String(Math.round(n * 10) / 10);
 const quote = (m: MarketQuote[] | null, k: MarketQuote['key']) => m?.find((q) => q.key === k);
@@ -57,36 +116,42 @@ function marketLinesAnchor(lang: Lang, markets: MarketQuote[] | null): string | 
 
 /** 朗讀用嘅每日摘要（正經主播版；亦係 LLM 改寫嘅事實底稿） */
 export function buildBriefing(input: BriefingInput): string {
-  const { lang, weather: w, local, world, finance, markets } = input;
+  const { lang, weather: w, local, world, finance, markets, etas } = input;
   const s = t(lang);
   const d = new Date();
   const td = w.today;
   const parts: string[] = [];
   const mk = marketLinesAnchor(lang, markets);
+  const tip = buildOutingTip(w, lang);
+  const tr = etaSpeechLine(lang, etas);
   if (lang === 'tc') {
     parts.push(`${greeting(lang)}，今日係${d.getMonth() + 1}月${d.getDate()}號，${s.weekdays[d.getDay()]}。`);
+    parts.push(`出門提點：${tip}`);
     if (td.temp !== undefined) parts.push(`${td.stationName}而家${td.temp}度，相對濕度百分之${td.humidity ?? '-'}。`);
     if (td.min !== undefined && td.max !== undefined) parts.push(`今日最低${td.min}度，最高${td.max}度。`);
     if (w.warnings.length) parts.push(`現正生效嘅警告：${w.warnings.map((x) => x.name).join('、')}。`);
     if (td.forecastDesc) parts.push(`天文台預測：${td.forecastDesc}`);
     if (td.aqhi) parts.push(`空氣質素健康指數${td.aqhi.value}，屬於${td.aqhi.level}。`);
+    if (tr) parts.push(tr);
     if (mk) parts.push(mk);
     if (finance.length) parts.push(`財經頭條。${finance.slice(0, 3).map((n, i) => `第${i + 1}，${n.title}。`).join('')}`);
     if (local.length) parts.push(`本地頭條。${local.slice(0, 3).map((n, i) => `第${i + 1}，${n.title}。`).join('')}`);
     if (world.length) parts.push(`國際頭條。${world.slice(0, 3).map((n, i) => `第${i + 1}，${n.title}。`).join('')}`);
   } else {
     parts.push(`${greeting(lang)}. Today is ${s.weekdays[d.getDay()]}, ${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}.`);
+    parts.push(`Outing tip: ${tip}`);
     if (td.temp !== undefined) parts.push(`At ${td.stationName} it is ${td.temp} degrees, humidity ${td.humidity ?? '-'} percent.`);
     if (td.min !== undefined && td.max !== undefined) parts.push(`Today's low ${td.min}, high ${td.max}.`);
     if (w.warnings.length) parts.push(`Warnings in force: ${w.warnings.map((x) => x.name).join(', ')}.`);
     if (td.forecastDesc) parts.push(`Forecast: ${td.forecastDesc}`);
     if (td.aqhi) parts.push(`AQHI is ${td.aqhi.value}, ${td.aqhi.level}.`);
+    if (tr) parts.push(tr);
     if (mk) parts.push(mk);
     if (finance.length) parts.push(`Finance headlines. ${finance.slice(0, 3).map((n) => n.title + '.').join(' ')}`);
     if (local.length) parts.push(`Local headlines. ${local.slice(0, 3).map((n) => n.title + '.').join(' ')}`);
     if (world.length) parts.push(`World headlines. ${world.slice(0, 3).map((n) => n.title + '.').join(' ')}`);
   }
-  return parts.join(' ');
+  return parts.join('\n');
 }
 
 // ───────────────────── 港式口語模板改寫引擎（離線） ─────────────────────
@@ -383,7 +448,18 @@ function renderPersona(P: Persona, f: Facts, lang: Lang): string {
 /** 離線生成講稿：唔使 API key */
 export function buildStyledBriefing(input: BriefingInput, style: BriefingStyle): string {
   if (style === 'anchor') return buildBriefing(input);
-  return renderPersona(PERSONAS[input.lang][style], facts(input), input.lang);
+  const tip = buildOutingTip(input.weather, input.lang);
+  const tr = etaSpeechLine(input.lang, input.etas);
+  const body = renderPersona(PERSONAS[input.lang][style], facts(input), input.lang);
+  const prefix = input.lang === 'tc' ? `出門提點：${tip}` : `Outing tip: ${tip}`;
+  return [prefix, body, tr].filter(Boolean).join('\n');
+}
+
+/** 切分講稿做段落，方便無障礙模式「上一節／下一節」跳讀 */
+export function splitBriefingSections(text: string): string[] {
+  const byLine = text.split(/\n+/).map((x) => x.trim()).filter(Boolean);
+  if (byLine.length >= 2) return byLine;
+  return text.match(/[^。！？!?.\n]+[。！？!?.\n]*/g)?.map((x) => x.trim()).filter(Boolean) ?? [text];
 }
 
 // ─────────────────────────── LLM 改寫（可選） ───────────────────────────
@@ -498,9 +574,11 @@ function serial() {
   };
 }
 const dailyQueue = serial();
+const outingQueue = serial();
 const warnQueue = serial();
 
 const K_DAILY_IDS = 'notify.dailyIds.v2';
+const K_OUTING_IDS = 'notify.outingIds.v1';
 const K_LEGACY_CLEARED = 'notify.legacyCleared.v2';
 
 /** 只取消每日排程通知，唔會掂到警告／測試通知 */
@@ -560,6 +638,52 @@ export function scheduleDaily(settings: Settings, w: WeatherBundle | null) {
       ids.push(id);
     }
     await AsyncStorage.setItem(K_DAILY_IDS, JSON.stringify(ids));
+  });
+}
+
+/** 獨立排程「出門一句話提點」通知（唔會影響每日預測或天氣警告通知） */
+export function scheduleOutingTip(settings: Settings, w: WeatherBundle | null) {
+  return outingQueue(async () => {
+    let oldIds: string[] = [];
+    try {
+      oldIds = JSON.parse((await AsyncStorage.getItem(K_OUTING_IDS)) ?? '[]');
+    } catch {}
+    await Promise.all(oldIds.map((id) => Notifications.cancelScheduledNotificationAsync(id).catch(() => {})));
+    await AsyncStorage.removeItem(K_OUTING_IDS);
+
+    if (!settings.outingNotifyEnabled) return;
+    if (!(await ensureNotifyPermission())) return;
+    const s = t(settings.lang);
+    const now = new Date();
+    const ids: string[] = [];
+
+    for (let i = 0; i < 7; i++) {
+      const at = new Date(now);
+      at.setDate(now.getDate() + i);
+      at.setHours(settings.outingNotifyHour, settings.outingNotifyMinute, 0, 0);
+      if (at <= now) continue;
+
+      const ymd = `${at.getFullYear()}${String(at.getMonth() + 1).padStart(2, '0')}${String(at.getDate()).padStart(2, '0')}`;
+      const day = w?.forecast.find((f) => f.date === ymd);
+      let body: string;
+      if (i === 0 && w) {
+        body = buildOutingTip(w, settings.lang);
+      } else if (day) {
+        const rainHint = /雨|rain|shower/i.test(day.weather)
+          ? settings.lang === 'tc' ? '記得帶遮。' : 'Bring an umbrella.'
+          : '';
+        body = `${day.min}–${day.max}°C · ${day.weather} ${rainHint}`.trim();
+      } else {
+        body = settings.lang === 'tc' ? '出門前睇吓今日天氣同帶遮提點！' : "Check today's outing tip before heading out!";
+      }
+      const id = await Notifications.scheduleNotificationAsync({
+        identifier: `outing-${ymd}`,
+        content: { title: s.outingNotifyTitle, body, data: { kind: 'outing' } },
+        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: at },
+      });
+      ids.push(id);
+    }
+    await AsyncStorage.setItem(K_OUTING_IDS, JSON.stringify(ids));
   });
 }
 

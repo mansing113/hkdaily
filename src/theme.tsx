@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { AppState, StyleSheet } from 'react-native';
 import { Coords } from './data/stations';
-import { useApp } from './store';
+import { FontScale, useApp } from './store';
 
 export type Palette = {
   bg: string;
@@ -10,6 +10,7 @@ export type Palette = {
   sub: string;
   line: string;
   accent: string;
+  accentText: string;
   warm: string;
   cool: string;
   chip: string;
@@ -22,6 +23,7 @@ export type Palette = {
   up: string;
   down: string;
   danger: string;
+  borderW: number;
 };
 
 export const LIGHT: Palette = {
@@ -31,6 +33,7 @@ export const LIGHT: Palette = {
   sub: '#6b7280',
   line: '#e5e7eb',
   accent: '#0a6cff',
+  accentText: '#ffffff',
   warm: '#f87171',
   cool: '#60a5fa',
   chip: '#e5e7eb',
@@ -43,6 +46,7 @@ export const LIGHT: Palette = {
   up: '#16a34a', // 香港慣例：升綠跌紅
   down: '#dc2626',
   danger: '#ef4444',
+  borderW: 0,
 };
 
 export const DARK: Palette = {
@@ -52,6 +56,7 @@ export const DARK: Palette = {
   sub: '#9ca3af',
   line: '#1f2937',
   accent: '#3b82f6',
+  accentText: '#ffffff',
   warm: '#f87171',
   cool: '#60a5fa',
   chip: '#1f2937',
@@ -64,58 +69,85 @@ export const DARK: Palette = {
   up: '#22c55e',
   down: '#f87171',
   danger: '#ef4444',
+  borderW: 0,
 };
 
-export function makeStyles(C: Palette) {
+/** 純黑高對比模式（WCAG AAA，方便弱視／低視力人士） */
+export const HIGH_CONTRAST: Palette = {
+  bg: '#000000',
+  card: '#000000',
+  text: '#ffffff',
+  sub: '#fde047',
+  line: '#ffffff',
+  accent: '#facc15',
+  accentText: '#000000',
+  warm: '#fda4af',
+  cool: '#7dd3fc',
+  chip: '#18181b',
+  control: '#18181b',
+  track: '#3f3f46',
+  tabBar: '#000000',
+  tabIcon: '#d4d4d8',
+  tabLabel: '#e4e4e7',
+  input: '#000000',
+  up: '#4ade80',
+  down: '#fb7185',
+  danger: '#dc2626',
+  borderW: 1.5,
+};
+
+export function makeStyles(C: Palette, scale: FontScale = 1) {
+  const f = (n: number) => Math.round(n * scale);
+  const border = C.borderW ? { borderWidth: C.borderW, borderColor: C.line } : {};
+  const wide = scale >= 1.3;
   return StyleSheet.create({
-    wcard: { borderRadius: 24, padding: 18, marginHorizontal: 16, marginTop: 8 },
-    wDate: { color: '#fff', textAlign: 'center', fontSize: 16 },
-    wPlace: { color: '#fff', textAlign: 'center', fontSize: 16, marginTop: 2 },
+    wcard: { borderRadius: 24, padding: 18, marginHorizontal: 16, marginTop: 8, ...border },
+    wDate: { color: '#fff', textAlign: 'center', fontSize: f(16) },
+    wPlace: { color: '#fff', textAlign: 'center', fontSize: f(16), marginTop: 2 },
     wMain: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginVertical: 6 },
     wIcon: { width: 56, height: 56, marginRight: 6 },
-    wTemp: { color: '#fff', fontSize: 72, fontWeight: '300', letterSpacing: -2 },
-    wUnit: { color: '#fff', fontSize: 22, marginTop: 8 },
-    wMinMax: { color: '#fff', fontSize: 15, marginTop: 4 },
-    wRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
-    wSmall: { color: '#fff', fontSize: 15 },
-    wTiny: { color: 'rgba(255,255,255,0.85)', fontSize: 12 },
+    wTemp: { color: '#fff', fontSize: Math.min(f(72), 92), fontWeight: '300', letterSpacing: -2 },
+    wUnit: { color: '#fff', fontSize: f(22), marginTop: 8 },
+    wMinMax: { color: '#fff', fontSize: f(15), marginTop: 4 },
+    wRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 6, marginTop: 4 },
+    wSmall: { color: '#fff', fontSize: f(15) },
+    wTiny: { color: 'rgba(255,255,255,0.9)', fontSize: f(12) },
     wFoot: {
-      flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12,
+      flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 12,
       paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(255,255,255,0.5)',
     },
-    card: { backgroundColor: C.card, borderRadius: 16, padding: 14, marginHorizontal: 16, marginTop: 12 },
-    h1: { fontSize: 30, fontWeight: '700', color: C.text, marginHorizontal: 16, marginTop: 8 },
-    h3: { fontSize: 17, fontWeight: '700', color: C.text },
-    body: { fontSize: 15, color: C.text, lineHeight: 22 },
-    sub: { fontSize: 13, color: C.sub },
+    card: { backgroundColor: C.card, borderRadius: 16, padding: 14, marginHorizontal: 16, marginTop: 12, ...border },
+    h1: { fontSize: f(30), fontWeight: '700', color: C.text, marginHorizontal: 16, marginTop: 8 },
+    h3: { fontSize: f(17), fontWeight: '700', color: C.text },
+    body: { fontSize: f(15), color: C.text, lineHeight: f(22) },
+    sub: { fontSize: f(13), color: C.sub, lineHeight: f(18) },
     pill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
-    tile: { flex: 1, backgroundColor: C.card, borderRadius: 16, padding: 12 },
-    tileLabel: { fontSize: 12, color: C.sub },
-    tileValue: { fontSize: 22, fontWeight: '700', color: C.text, marginTop: 2 },
-    tileSub: { fontSize: 12, color: C.sub, marginTop: 2 },
-    newsRow: { flexDirection: 'row', paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line },
-    newsTitle: { fontSize: 16, fontWeight: '600', color: C.text, lineHeight: 22 },
-    newsSum: { fontSize: 14, color: C.sub, marginTop: 4, lineHeight: 20 },
-    newsMeta: { fontSize: 12, color: C.sub, marginTop: 4 },
-    chip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, backgroundColor: C.chip, marginRight: 8 },
-    chipOn: { backgroundColor: C.accent },
-    chipText: { fontSize: 14, color: C.text, fontWeight: '600' },
-    btn: { backgroundColor: C.accent, borderRadius: 14, paddingVertical: 13, alignItems: 'center', marginHorizontal: 16, marginTop: 12 },
-    btnText: { color: '#fff', fontSize: 16, fontWeight: '700' },
-    link: { color: C.accent, fontWeight: '600' },
+    tile: { flex: 1, backgroundColor: C.card, borderRadius: 16, padding: 12, ...border },
+    tileLabel: { fontSize: f(12), color: C.sub },
+    tileValue: { fontSize: f(22), fontWeight: '700', color: C.text, marginTop: 2 },
+    tileSub: { fontSize: f(12), color: C.sub, marginTop: 2 },
+    newsRow: { flexDirection: 'row', paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line, alignItems: 'center' },
+    newsTitle: { fontSize: f(16), fontWeight: '600', color: C.text, lineHeight: f(22) },
+    newsSum: { fontSize: f(14), color: C.sub, marginTop: 4, lineHeight: f(20) },
+    newsMeta: { fontSize: f(12), color: C.sub, marginTop: 4 },
+    chip: { paddingHorizontal: 14, paddingVertical: Math.max(7, Math.round(7 * scale)), borderRadius: 999, backgroundColor: C.chip, marginRight: 8, ...border },
+    chipOn: { backgroundColor: C.accent, borderColor: C.accent },
+    chipText: { fontSize: f(14), color: C.text, fontWeight: '600' },
+    btn: { backgroundColor: C.accent, borderRadius: 14, paddingVertical: Math.max(13, Math.round(13 * scale)), alignItems: 'center', marginHorizontal: 16, marginTop: 12 },
+    btnBig: { backgroundColor: C.accent, borderRadius: 18, paddingVertical: 20, paddingHorizontal: 16, alignItems: 'center', marginHorizontal: 16, marginTop: 12, minHeight: 68, justifyContent: 'center', ...border },
+    btnText: { color: C.accentText, fontSize: f(16), fontWeight: '700' },
+    btnBigText: { color: C.accentText, fontSize: f(20), fontWeight: '800' },
+    link: { color: C.accent, fontWeight: '700', fontSize: f(15) },
     input: {
-      backgroundColor: C.input, color: C.text, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: C.line,
-      paddingHorizontal: 12, paddingVertical: 9, fontSize: 15, marginTop: 6,
+      backgroundColor: C.input, color: C.text, borderRadius: 10, borderWidth: C.borderW || StyleSheet.hairlineWidth, borderColor: C.line,
+      paddingHorizontal: 12, paddingVertical: 9, fontSize: f(15), marginTop: 6,
     },
-    mTile: { width: '48%', backgroundColor: C.bg, borderRadius: 12, padding: 10, marginTop: 8 },
+    mTile: { width: wide ? '100%' : '48%', backgroundColor: C.bg, borderRadius: 12, padding: 10, marginTop: 8, ...border },
   });
 }
 
 export type Styles = ReturnType<typeof makeStyles>;
-export type Theme = { C: Palette; st: Styles; isDark: boolean };
-
-const LIGHT_THEME: Theme = { C: LIGHT, st: makeStyles(LIGHT), isDark: false };
-const DARK_THEME: Theme = { C: DARK, st: makeStyles(DARK), isDark: true };
+export type Theme = { C: Palette; st: Styles; isDark: boolean; fontScale: FontScale; highContrast: boolean };
 
 // ───────────── 日出日落（NOAA 簡化公式，誤差約 1–2 分鐘） ─────────────
 const RAD = Math.PI / 180;
@@ -149,7 +181,8 @@ export function isNightNow(coords: Coords, now = new Date()): boolean {
   return now < sun.rise || now >= sun.set;
 }
 
-const ThemeCtx = createContext<Theme>(LIGHT_THEME);
+const DEFAULT_THEME: Theme = { C: LIGHT, st: makeStyles(LIGHT, 1), isDark: false, fontScale: 1, highContrast: false };
+const ThemeCtx = createContext<Theme>(DEFAULT_THEME);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const { settings, loc } = useApp();
@@ -160,7 +193,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     if (mode !== 'auto') return;
     const tick = () => setNight(isNightNow(loc.coords));
     tick();
-    // 每分鐘檢查一次，跨過日出／日落就即時轉；返前景亦即刻重新計
     const id = setInterval(tick, 60 * 1000);
     const sub = AppState.addEventListener('change', (s) => s === 'active' && tick());
     return () => {
@@ -169,8 +201,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     };
   }, [mode, loc.coords]);
 
-  const isDark = mode === 'dark' || (mode === 'auto' && night);
-  const value = useMemo(() => (isDark ? DARK_THEME : LIGHT_THEME), [isDark]);
+  const hc = settings.a11yMode && settings.highContrast;
+  const isDark = hc || mode === 'dark' || (mode === 'auto' && night);
+  const fontScale = settings.fontScale || 1;
+  const value = useMemo<Theme>(() => {
+    const C = hc ? HIGH_CONTRAST : isDark ? DARK : LIGHT;
+    return { C, st: makeStyles(C, fontScale), isDark, fontScale, highContrast: hc };
+  }, [hc, isDark, fontScale]);
+
   return <ThemeCtx.Provider value={value}>{children}</ThemeCtx.Provider>;
 }
 

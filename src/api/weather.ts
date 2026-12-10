@@ -130,11 +130,31 @@ export type Today = {
   tcMessage: string;
 };
 
+export type WatchedPlaceInput = {
+  id: string;
+  label: string;
+  stationEn: string;
+  stationTc: string;
+  lat: number;
+  lon: number;
+};
+
+export type WatchedWeather = {
+  id: string;
+  label: string;
+  stationName: string;
+  temp?: number;
+  humidity?: number;
+  rainMm?: number;
+  rainDistrict?: string;
+};
+
 export type WeatherBundle = {
   today: Today;
   forecast: ForecastDay[];
   forecastSituation: string;
   warnings: Warning[];
+  watched: WatchedWeather[];
 };
 
 const name = (s: Station | undefined, lang: Lang) => (s ? (lang === 'tc' ? s.tc : s.en) : '');
@@ -162,7 +182,11 @@ async function fetchAqhi(coords: Coords, lang: Lang): Promise<Today['aqhi']> {
   return { ...found[key], station: key };
 }
 
-export async function fetchWeather(coords: Coords, lang: Lang): Promise<WeatherBundle> {
+export async function fetchWeather(
+  coords: Coords,
+  lang: Lang,
+  places: WatchedPlaceInput[] = [],
+): Promise<WeatherBundle> {
   const [rh, flw, fnd, warn, temp, hum, wind, maxmin, aqhi] = await Promise.all([
     getJson<any>(`${OPEN}?dataType=rhrread&lang=${lang}`),
     getJson<any>(`${OPEN}?dataType=flw&lang=${lang}`),
@@ -236,7 +260,28 @@ export async function fetchWeather(coords: Coords, lang: Lang): Promise<WeatherB
 
   const warnings = parseWarnsum(warn);
 
-  return { today, forecast, forecastSituation: fnd.generalSituation ?? '', warnings };
+  // 用同一批天文台數據即時計算每個關注地區（屋企人等）嘅氣溫、濕度同過去一小時雨量
+  const watched: WatchedWeather[] = places.map((p) => {
+    const pc: Coords = { lat: p.lat, lon: p.lon };
+    const pt = nearest(pc, WEATHER_STATIONS, has(temp));
+    const ph = nearest(pc, WEATHER_STATIONS, has(hum));
+    const pd = nearest(pc, DISTRICTS);
+    const pRain = (rh.rainfall?.data ?? []).find((r: any) => r.place === pd?.tc || r.place === pd?.en);
+    const pRhTemp = (rh.temperature?.data ?? []).find(
+      (d: any) => d.place === p.stationTc || d.place === p.stationEn || d.place === name(pt, lang),
+    );
+    return {
+      id: p.id,
+      label: p.label,
+      stationName: lang === 'tc' ? p.stationTc : p.stationEn,
+      temp: (temp ? num(temp.rows[p.stationEn]?.[0]) : undefined) ?? (pt && temp ? num(temp.rows[pt.en]?.[0]) : undefined) ?? pRhTemp?.value,
+      humidity: (hum ? num(hum.rows[p.stationEn]?.[0]) : undefined) ?? (ph && hum ? num(hum.rows[ph.en]?.[0]) : undefined),
+      rainMm: pRain?.max ?? 0,
+      rainDistrict: name(pd, lang),
+    };
+  });
+
+  return { today, forecast, forecastSituation: fnd.generalSituation ?? '', warnings, watched };
 }
 
 /** 警告顏色 */

@@ -10,6 +10,56 @@ import { Lang } from './i18n';
 export type ThemeMode = 'light' | 'dark' | 'auto';
 export type BriefingStyle = 'anchor' | 'driver' | 'spicy';
 export type LlmProvider = 'none' | 'openai' | 'gemini';
+export type FontScale = 1 | 1.15 | 1.3 | 1.5;
+
+export type WatchedPlace = {
+  id: string;
+  label: string;
+  stationEn: string;
+  stationTc: string;
+  lat: number;
+  lon: number;
+};
+
+export type WhatsAppTemplate = {
+  id: string;
+  name: string;
+  phone?: string;
+  body: string;
+};
+
+export type FavoriteStop = {
+  id: string;
+  operator: 'kmb' | 'ctb' | 'mtr';
+  /** 巴士路線（如 1A / 968）或港鐵路線代碼（如 TWL / KTL） */
+  route: string;
+  /** 巴士方向：O = outbound, I = inbound；港鐵方向：UP / DOWN / BOTH */
+  bound?: string;
+  serviceType?: string;
+  stopId: string;
+  stopNameTc: string;
+  stopNameEn: string;
+  destTc?: string;
+  destEn?: string;
+};
+
+export const DEFAULT_WHATSAPP_TEMPLATES: WhatsAppTemplate[] = [
+  {
+    id: 'rain-family',
+    name: '落雨提屋企人',
+    body: '【每日香港】{place}而家 {temp}°C，{rain}。{tip} 出門記得帶遮呀！',
+  },
+  {
+    id: 'daily-summary',
+    name: '每日天氣摘要',
+    body: '早晨！{date} {place}而家 {temp}°C（濕度 {humidity}%），{rain}。{warnings}\n出門提點：{tip}',
+  },
+  {
+    id: 'cold-alert',
+    name: '轉涼著衫提點',
+    body: '{place}而家 {temp}°C，記得著多件衫唔好冷親！{tip}',
+  },
+];
 
 export type Settings = {
   lang: Lang;
@@ -18,10 +68,23 @@ export type Settings = {
   notifyMinute: number;
   /** 天氣警告即時通知（新警告／升級先通知） */
   warningNotifyEnabled: boolean;
+  /** 出門一句話提點定時通知 */
+  outingNotifyEnabled: boolean;
+  outingNotifyHour: number;
+  outingNotifyMinute: number;
   homeCategories: Category[];
   /** 今日頁顯示市場行情卡 */
   showMarkets: boolean;
   themeMode: ThemeMode;
+  fontScale: FontScale;
+  /** 視障／弱視無障礙友善模式（總開關） */
+  a11yMode: boolean;
+  /** 純黑高對比模式 */
+  highContrast: boolean;
+  /** 開 App 載入天氣後自動朗讀 */
+  autoReadOnOpen: boolean;
+  /** 觸覺震動回饋 */
+  hapticFeedback: boolean;
   speechRate: number;
   speechPitch: number;
   speechVoiceTc?: string;
@@ -32,6 +95,12 @@ export type Settings = {
   llmProvider: LlmProvider;
   /** 留空用預設模型 */
   llmModel: string;
+  /** 多地區關注（自己＋屋企人） */
+  watchedPlaces: WatchedPlace[];
+  /** 一鍵 WhatsApp 自訂範本 */
+  whatsappTemplates: WhatsAppTemplate[];
+  /** 實時到站收藏站點（九巴／城巴／港鐵） */
+  favoriteStops: FavoriteStop[];
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -40,15 +109,26 @@ export const DEFAULT_SETTINGS: Settings = {
   notifyHour: 7,
   notifyMinute: 30,
   warningNotifyEnabled: true,
+  outingNotifyEnabled: true,
+  outingNotifyHour: 8,
+  outingNotifyMinute: 0,
   homeCategories: ['local', 'international', 'finance'],
   showMarkets: true,
   themeMode: 'auto',
+  fontScale: 1,
+  a11yMode: false,
+  highContrast: false,
+  autoReadOnOpen: false,
+  hapticFeedback: false,
   speechRate: 1.0,
   speechPitch: 1.0,
   briefingStyle: 'anchor',
   spicyUnlocked: false,
   llmProvider: 'none',
   llmModel: '',
+  watchedPlaces: [],
+  whatsappTemplates: DEFAULT_WHATSAPP_TEMPLATES,
+  favoriteStops: [],
 };
 
 type LocState = { coords: Coords; status: 'locating' | 'ok' | 'default' };

@@ -3,18 +3,23 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Image, Pressable, RefreshControl, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { MarketQuote, fetchMarkets } from './api/finance';
 import { CATEGORIES, Category, NewsItem, fetchNews } from './api/news';
-import { WeatherBundle, iconUrl } from './api/weather';
-import { DEFAULT_LLM_MODELS, GeneratedBriefing, ensureNotifyPermission, generateBriefing, sendTest } from './briefing';
-import { Chip, MarketCard, NewsRow, Section, Tile, WarningBanner, WeatherCard, aqhiColor, useTheme } from './components';
+import { StopEtaResult, fetchAllEtas } from './api/transport';
+import { WatchedWeather, WeatherBundle, iconUrl } from './api/weather';
+import { DEFAULT_LLM_MODELS, GeneratedBriefing, buildOutingTip, ensureNotifyPermission, generateBriefing, sendTest, splitBriefingSections } from './briefing';
+import { Chip, MarketCard, NewsRow, OutingTipCard, Section, Tile, TransportCard, WarningBanner, WatchedPlacesCard, WeatherCard, aqhiColor, useTheme } from './components';
 import { WEATHER_STATIONS, distanceKm, nearest } from './data/stations';
+import { hapticImpact, hapticTap } from './haptics';
 import { t } from './i18n';
+import { TransportStopsPanel, WatchedPlacesPanel, WhatsAppTemplatesPanel } from './settings-panels';
 import { listVoices, speak, speechOptions, stopSpeaking, voiceLabel } from './speech';
-import { BriefingStyle, LlmProvider, ThemeMode, useApp } from './store';
+import { BriefingStyle, FontScale, LlmProvider, ThemeMode, useApp } from './store';
 import { sunTimes } from './theme';
+import { sendWhatsApp } from './whatsapp';
 
 export type WeatherState = { data: WeatherBundle | null; loading: boolean; error: boolean; refresh: () => Promise<void> };
 
 const STYLES: BriefingStyle[] = ['anchor', 'driver', 'spicy'];
+const FONT_SCALES: FontScale[] = [1, 1.15, 1.3, 1.5];
 
 /** 揀語氣；「暴躁街坊」第一次要用戶主動確認先啟用 */
 function useStyleChooser() {
@@ -38,21 +43,39 @@ function useStyleChooser() {
 // ───────────────────────── 今日 ─────────────────────────
 export function TodayScreen({ weather }: { weather: WeatherState }) {
   const { settings, llmKey } = useApp();
-  const { C, st } = useTheme();
+  const { C, st, fontScale } = useTheme();
   const lang = settings.lang;
   const s = t(lang);
   const chooseStyle = useStyleChooser();
   const [news, setNews] = useState<Record<string, NewsItem[]>>({});
   const [markets, setMarkets] = useState<MarketQuote[] | null>(null);
   const [marketErr, setMarketErr] = useState(false);
+  const [etas, setEtas] = useState<StopEtaResult[]>([]);
+  const [etaLoading, setEtaLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [speakState, setSpeakState] = useState<'idle' | 'preparing' | 'speaking'>('idle');
   const [script, setScript] = useState<GeneratedBriefing | null>(null);
+  const [sections, setSections] = useState<string[]>([]);
+  const [secIdx, setSecIdx] = useState(0);
   const [showScript, setShowScript] = useState(false);
   const speakToken = useRef(0);
+  const autoReadDone = useRef(false);
 
   // 顯示用：本地＋國際＋用戶揀嘅分類；朗讀另外一定讀埋財經
   const displayCats = Array.from(new Set<Category>(['local', 'international', ...settings.homeCategories]));
+
+  const loadEtas = useCallback(async () => {
+    if (!settings.favoriteStops.length) {
+      setEtas([]);
+      return;
+    }
+    setEtaLoading(true);
+    try {
+      setEtas(await fetchAllEtas(settings.favoriteStops, lang));
+    } finally {
+      setEtaLoading(false);
+    }
+  }, [settings.favoriteStops, lang]);
 
   const loadNews = useCallback(
     async (force = false) => {
@@ -78,6 +101,11 @@ export function TodayScreen({ weather }: { weather: WeatherState }) {
     loadNews();
   }, [loadNews]);
 
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadEtas();
+  }, [loadEtas]);
+
   useEffect(
     () => () => {
       speakToken.current++;
@@ -88,19 +116,42 @@ export function TodayScreen({ weather }: { weather: WeatherState }) {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([weather.refresh(), loadNews(true)]);
+    await Promise.all([weather.refresh(), loadNews(true), loadEtas()]);
     setRefreshing(false);
   };
 
-  const stop = () => {
+  const stop = useCallback(() => {
     speakToken.current++;
     stopSpeaking();
     setSpeakState('idle');
-  };
+  }, []);
 
-  const toggleSpeak = async () => {
-    if (speakState !== 'idle') return stop();
+  const playSection = useCallback(
+    (list: string[], startIdx: number, style: BriefingStyle, token: number) => {
+      const run = (idx: number) => {
+        if (idx < 0 || idx >= list.length) {
+          if (token === speakToken.current) setSpeakState('idle');
+          return;
+        }
+        setSecIdx(idx);
+        speak(list[idx], {
+          ...speechOptions(settings, style),
+          onDone: () => {
+            if (token !== speakToken.current) return;
+            if (idx + 1 < list.length) run(idx + 1);
+            else setSpeakState('idle');
+          },
+          onError: () => token === speakToken.current && setSpeakState('idle'),
+        });
+      };
+      run(startIdx);
+    },
+    [settings],
+  );
+
+  const startSpeak = useCallback(async () => {
     if (!weather.data) return;
+    hapticImpact(settings.hapticFeedback);
     const token = ++speakToken.current;
     setSpeakState('preparing');
     const style = settings.briefingStyle;
@@ -112,40 +163,126 @@ export function TodayScreen({ weather }: { weather: WeatherState }) {
         world: news.international ?? [],
         finance: news.finance ?? [],
         markets,
+        etas,
       },
       style,
       { provider: settings.llmProvider, apiKey: llmKey, model: settings.llmModel },
     );
-    if (token !== speakToken.current) return; // 準備期間用戶已撳停
+    if (token !== speakToken.current) return;
+    const secs = splitBriefingSections(res.text);
     setScript(res);
+    setSections(secs);
     setSpeakState('speaking');
-    speak(res.text, {
-      ...speechOptions(settings, style),
-      onDone: () => token === speakToken.current && setSpeakState('idle'),
-      onError: () => token === speakToken.current && setSpeakState('idle'),
-    });
+    playSection(secs, 0, style, token);
+  }, [weather.data, settings, lang, news, markets, etas, llmKey, playSection]);
+
+  const toggleSpeak = useCallback(() => {
+    if (speakState !== 'idle') {
+      hapticTap(settings.hapticFeedback);
+      return stop();
+    }
+    startSpeak();
+  }, [speakState, settings.hapticFeedback, stop, startSpeak]);
+
+  const jumpSection = (delta: number) => {
+    if (!sections.length) return;
+    hapticTap(settings.hapticFeedback);
+    const nextIdx = Math.min(sections.length - 1, Math.max(0, secIdx + delta));
+    const token = ++speakToken.current;
+    stopSpeaking();
+    setSpeakState('speaking');
+    playSection(sections, nextIdx, settings.briefingStyle, token);
   };
+
+  // 開 App 自動朗讀（無障礙模式＋用戶開啟開關時觸發一次）
+  useEffect(() => {
+    if (settings.a11yMode && settings.autoReadOnOpen && weather.data && !autoReadDone.current) {
+      autoReadDone.current = true;
+      startSpeak();
+    }
+  }, [settings.a11yMode, settings.autoReadOnOpen, weather.data, startSpeak]);
 
   const onStyle = (x: BriefingStyle) => {
     if (speakState !== 'idle') stop();
     chooseStyle(x);
   };
 
+  const triggerWhatsApp = (place?: WatchedWeather) => {
+    hapticTap(settings.hapticFeedback);
+    const tpls = settings.whatsappTemplates;
+    if (!tpls.length) return;
+    const ctx = { lang, weather: weather.data, place, markets, headlines: news.local ?? [] };
+    if (tpls.length === 1) {
+      sendWhatsApp(tpls[0], ctx);
+      return;
+    }
+    Alert.alert(s.waPickTemplate, undefined, [
+      ...tpls.map((tpl) => ({
+        text: tpl.name,
+        onPress: () => sendWhatsApp(tpl, ctx),
+      })),
+      { text: s.cancel, style: 'cancel' as const },
+    ]);
+  };
+
   const w = weather.data;
+  const outingTip = w ? buildOutingTip(w, lang) : '';
+  const stackTiles = fontScale >= 1.3;
+
+  const speakLabel = speakState === 'preparing' ? s.preparing : speakState === 'speaking' ? s.stopReading : s.readAloud;
+
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: C.bg }}
       contentContainerStyle={{ paddingBottom: 30 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.sub} />}
     >
-      <Text style={st.h1}>{s.appName}</Text>
+      <Text style={st.h1} accessibilityRole="header">{s.appName}</Text>
+
+      {/* 無障礙友善模式：頂部超大朗讀掣 ＋ 分段跳讀 */}
+      {settings.a11yMode && w && (
+        <View>
+          <Pressable
+            style={[st.btnBig, speakState !== 'idle' && { backgroundColor: C.danger }]}
+            onPress={toggleSpeak}
+            accessibilityRole="button"
+            accessibilityLabel={speakLabel}
+          >
+            <Text style={[st.btnBigText, speakState !== 'idle' && { color: '#fff' }]}>
+              {speakState === 'speaking' ? `■ ${speakLabel}` : `▶ ${speakLabel}`}
+            </Text>
+          </Pressable>
+          {speakState === 'speaking' && sections.length > 1 && (
+            <View style={{ flexDirection: 'row', gap: 10, marginHorizontal: 16, marginTop: 8 }}>
+              <Pressable
+                onPress={() => jumpSection(-1)}
+                accessibilityRole="button"
+                accessibilityLabel={s.prevSection}
+                style={[st.btn, { flex: 1, marginHorizontal: 0, marginTop: 0, backgroundColor: C.control }]}
+              >
+                <Text style={[st.btnText, { color: C.text }]}>{s.prevSection}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => jumpSection(1)}
+                accessibilityRole="button"
+                accessibilityLabel={s.nextSection}
+                style={[st.btn, { flex: 1, marginHorizontal: 0, marginTop: 0, backgroundColor: C.control }]}
+              >
+                <Text style={[st.btnText, { color: C.text }]}>{s.nextSection}</Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
+      )}
+
       {!w && weather.loading && <ActivityIndicator color={C.sub} style={{ marginTop: 40 }} />}
       {!w && weather.error && <Text style={[st.body, { margin: 16 }]}>{s.error}</Text>}
       {w && (
         <>
           <WeatherCard data={w} lang={lang} />
+          <OutingTipCard tip={outingTip} lang={lang} onShare={() => triggerWhatsApp()} />
           <WarningBanner data={w} lang={lang} />
-          <View style={{ flexDirection: 'row', gap: 10, marginHorizontal: 16, marginTop: 12 }}>
+          <View style={{ flexDirection: stackTiles ? 'column' : 'row', gap: 10, marginHorizontal: 16, marginTop: 12 }}>
             <Tile
               label={s.aqhi}
               value={w.today.aqhi?.value ?? '-'}
@@ -155,20 +292,29 @@ export function TodayScreen({ weather }: { weather: WeatherState }) {
             <Tile label={s.uv} value={String(w.today.uv?.value ?? '-')} sub={w.today.uv ? s.uvLevels[String(w.today.uv.desc).toLowerCase()] ?? w.today.uv.desc : ''} />
             <Tile label={s.rain} value={`${w.today.rainMm ?? 0} mm`} sub={w.today.rainDistrict} />
           </View>
+          <WatchedPlacesCard places={w.watched} lang={lang} onWhatsApp={(p) => triggerWhatsApp(p)} />
         </>
       )}
+
+      <TransportCard results={etas} loading={etaLoading} lang={lang} onRefresh={loadEtas} />
       {settings.showMarkets && <MarketCard quotes={markets} lang={lang} error={marketErr} />}
+
       {w && (
         <>
           <Section title={w.today.forecastPeriod || s.forecastLabel}>
             <Text style={st.body}>{w.today.forecastDesc}</Text>
             {w.today.outlook ? <Text style={[st.sub, { marginTop: 6 }]}>{w.today.outlook}</Text> : null}
           </Section>
-          <Pressable style={[st.btn, speakState !== 'idle' && { backgroundColor: C.danger }]} onPress={toggleSpeak}>
-            <Text style={st.btnText}>
-              {speakState === 'preparing' ? s.preparing : speakState === 'speaking' ? s.stopReading : s.readAloud}
-            </Text>
-          </Pressable>
+          {!settings.a11yMode && (
+            <Pressable
+              style={[st.btn, speakState !== 'idle' && { backgroundColor: C.danger }]}
+              onPress={toggleSpeak}
+              accessibilityRole="button"
+              accessibilityLabel={speakLabel}
+            >
+              <Text style={[st.btnText, speakState !== 'idle' && { color: '#fff' }]}>{speakLabel}</Text>
+            </Pressable>
+          )}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }} contentContainerStyle={{ paddingHorizontal: 16 }}>
             {STYLES.map((x) => (
               <Chip key={x} label={s.styles[x]} active={settings.briefingStyle === x} onPress={() => onStyle(x)} />
@@ -177,11 +323,11 @@ export function TodayScreen({ weather }: { weather: WeatherState }) {
           {script && (
             <View style={{ marginHorizontal: 16, marginTop: 8 }}>
               <Pressable onPress={() => setShowScript(!showScript)}>
-                <Text style={[st.link, { fontSize: 13 }]}>
+                <Text style={[st.link, { fontSize: Math.round(13 * fontScale) }]}>
                   {showScript ? s.hideScript : s.showScript} · {script.source === 'llm' ? s.scriptByAi : s.scriptByTemplate}
                 </Text>
               </Pressable>
-              {showScript && <Text style={[st.sub, { marginTop: 6, lineHeight: 20 }]}>{script.text}</Text>}
+              {showScript && <Text style={[st.sub, { marginTop: 6 }]}>{script.text}</Text>}
             </View>
           )}
         </>
@@ -225,7 +371,7 @@ export function ForecastScreen({ weather }: { weather: WeatherState }) {
         />
       }
     >
-      <Text style={st.h1}>{s.nineDay}</Text>
+      <Text style={st.h1} accessibilityRole="header">{s.nineDay}</Text>
       {w && (
         <>
           <Section title={s.outlook}>
@@ -236,14 +382,19 @@ export function ForecastScreen({ weather }: { weather: WeatherState }) {
               const left = ((d.min ?? lo) - lo) / Math.max(1, hi - lo);
               const width = ((d.max ?? hi) - (d.min ?? lo)) / Math.max(1, hi - lo);
               return (
-                <View key={d.date} style={{ paddingVertical: 10, borderBottomWidth: 0.5, borderBottomColor: C.line }}>
+                <View
+                  key={d.date}
+                  style={{ paddingVertical: 10, borderBottomWidth: 0.5, borderBottomColor: C.line }}
+                  accessible
+                  accessibilityLabel={`${d.week}，最低${d.min}度，最高${d.max}度，${d.weather}，${s.rainChance}${d.psr}`}
+                >
                   <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                    <View style={{ width: 70 }}>
-                      <Text style={{ fontWeight: '700', color: C.text }}>{d.week}</Text>
+                    <View style={{ width: 78 }}>
+                      <Text style={[st.body, { fontWeight: '700' }]}>{d.week}</Text>
                       <Text style={st.sub}>{`${d.date.slice(6, 8)}/${d.date.slice(4, 6)}`}</Text>
                     </View>
                     <Image source={{ uri: iconUrl(d.icon) }} style={{ width: 34, height: 34, marginRight: 8 }} />
-                    <Text style={{ width: 30, color: C.cool, fontWeight: '600' }}>{d.min}°</Text>
+                    <Text style={{ width: 34, color: C.cool, fontWeight: '600' }}>{d.min}°</Text>
                     <View style={{ flex: 1, height: 6, borderRadius: 3, backgroundColor: C.track, marginHorizontal: 6 }}>
                       <View
                         style={{
@@ -252,7 +403,7 @@ export function ForecastScreen({ weather }: { weather: WeatherState }) {
                         }}
                       />
                     </View>
-                    <Text style={{ width: 32, textAlign: 'right', color: C.warm, fontWeight: '600' }}>{d.max}°</Text>
+                    <Text style={{ width: 34, textAlign: 'right', color: C.warm, fontWeight: '600' }}>{d.max}°</Text>
                   </View>
                   <Text style={[st.sub, { marginTop: 4 }]}>
                     {d.weather} · {s.humidity} {d.rhMin}–{d.rhMax}% · {s.rainChance} {d.psr}
@@ -333,7 +484,7 @@ export function NewsScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
-      <Text style={st.h1}>{s.tabNews}</Text>
+      <Text style={st.h1} accessibilityRole="header">{s.tabNews}</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginTop: 10 }} contentContainerStyle={{ paddingHorizontal: 16 }}>
         {CATEGORIES.map((c) => (
           <Chip
@@ -382,7 +533,7 @@ export function SavedScreen() {
   const s = t(settings.lang);
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
-      <Text style={st.h1}>{s.tabSaved}</Text>
+      <Text style={st.h1} accessibilityRole="header">{s.tabSaved}</Text>
       {saved.length === 0 ? (
         <Text style={[st.body, { margin: 16, color: C.sub }]}>{s.noSaved}</Text>
       ) : (
@@ -400,13 +551,14 @@ export function SavedScreen() {
 // ───────────────────────── 設定 ─────────────────────────
 function Stepper({ value, onChange, min, max, step = 1, fmt, wrap = true }: { value: number; onChange: (v: number) => void; min: number; max: number; step?: number; fmt?: (v: number) => string; wrap?: boolean }) {
   const { C } = useTheme();
-  const b = { width: 36, height: 36, borderRadius: 18, backgroundColor: C.control, alignItems: 'center' as const, justifyContent: 'center' as const };
+  const { settings } = useApp();
+  const b = { width: 38, height: 38, borderRadius: 19, backgroundColor: C.control, alignItems: 'center' as const, justifyContent: 'center' as const, borderWidth: C.borderW, borderColor: C.line };
   const fix = (v: number) => (wrap ? (v > max ? min : v < min ? max : v) : Math.min(max, Math.max(min, v)));
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-      <Pressable style={b} onPress={() => onChange(fix(Math.round((value - step) * 100) / 100))}><Text style={{ fontSize: 20, color: C.text }}>−</Text></Pressable>
+      <Pressable style={b} accessibilityRole="button" accessibilityLabel="-" onPress={() => { hapticTap(settings.hapticFeedback); onChange(fix(Math.round((value - step) * 100) / 100)); }}><Text style={{ fontSize: 20, color: C.text }}>−</Text></Pressable>
       <Text style={{ fontSize: 18, fontWeight: '700', minWidth: 44, textAlign: 'center', color: C.text }}>{fmt ? fmt(value) : value}</Text>
-      <Pressable style={b} onPress={() => onChange(fix(Math.round((value + step) * 100) / 100))}><Text style={{ fontSize: 20, color: C.text }}>+</Text></Pressable>
+      <Pressable style={b} accessibilityRole="button" accessibilityLabel="+" onPress={() => { hapticTap(settings.hapticFeedback); onChange(fix(Math.round((value + step) * 100) / 100)); }}><Text style={{ fontSize: 20, color: C.text }}>+</Text></Pressable>
     </View>
   );
 }
@@ -507,13 +659,47 @@ export function SettingsScreen({ weather }: { weather: WeatherState }) {
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: C.bg }} contentContainerStyle={{ paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
-      <Text style={st.h1}>{s.tabSettings}</Text>
+      <Text style={st.h1} accessibilityRole="header">{s.tabSettings}</Text>
 
       <Section title={s.language}>
         <View style={{ flexDirection: 'row', marginTop: 6 }}>
           <Chip label="繁體中文" active={settings.lang === 'tc'} onPress={() => update({ lang: 'tc' })} />
           <Chip label="English" active={settings.lang === 'en'} onPress={() => update({ lang: 'en' })} />
         </View>
+      </Section>
+
+      <Section title={s.fontSize}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+          {FONT_SCALES.map((sc) => (
+            <Chip key={sc} label={s.fontSizes[String(sc)]} active={settings.fontScale === sc} onPress={() => update({ fontScale: sc })} />
+          ))}
+        </View>
+      </Section>
+
+      <Section title={`♿ ${s.a11ySection}`}>
+        <Row label={s.a11yMode}>
+          <Switch
+            value={settings.a11yMode}
+            onValueChange={(v) => {
+              hapticImpact(v || settings.hapticFeedback);
+              update({ a11yMode: v, ...(v ? { hapticFeedback: true } : {}) });
+            }}
+          />
+        </Row>
+        <Text style={st.sub}>{s.a11yHint}</Text>
+        {settings.a11yMode && (
+          <>
+            <Row label={s.highContrast}>
+              <Switch value={settings.highContrast} onValueChange={(v) => update({ highContrast: v })} />
+            </Row>
+            <Row label={s.autoReadOnOpen}>
+              <Switch value={settings.autoReadOnOpen} onValueChange={(v) => update({ autoReadOnOpen: v })} />
+            </Row>
+            <Row label={s.hapticFeedback}>
+              <Switch value={settings.hapticFeedback} onValueChange={(v) => update({ hapticFeedback: v })} />
+            </Row>
+          </>
+        )}
       </Section>
 
       <Section title={s.appearance}>
@@ -543,6 +729,10 @@ export function SettingsScreen({ weather }: { weather: WeatherState }) {
         </Pressable>
       </Section>
 
+      <WatchedPlacesPanel />
+      <WhatsAppTemplatesPanel />
+      <TransportStopsPanel />
+
       <Section title={s.dailyNotify}>
         <Row label={s.dailyNotify}>
           <Switch value={settings.notifyEnabled} onValueChange={(v) => update({ notifyEnabled: v })} />
@@ -567,6 +757,30 @@ export function SettingsScreen({ weather }: { weather: WeatherState }) {
         >
           <Text style={st.link}>{s.testNotify}</Text>
         </Pressable>
+      </Section>
+
+      <Section title={`💡 ${s.outingNotify}`}>
+        <Row label={s.outingNotify}>
+          <Switch
+            value={settings.outingNotifyEnabled}
+            onValueChange={(v) => {
+              update({ outingNotifyEnabled: v });
+              if (v) ensureNotifyPermission().catch(() => {});
+            }}
+          />
+        </Row>
+        {settings.outingNotifyEnabled && (
+          <>
+            <Row label={s.outingNotifyTime}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Stepper value={settings.outingNotifyHour} min={0} max={23} onChange={(v) => update({ outingNotifyHour: v })} fmt={pad2} />
+                <Text style={{ fontSize: 18, color: C.text }}>:</Text>
+                <Stepper value={settings.outingNotifyMinute} min={0} max={55} step={5} onChange={(v) => update({ outingNotifyMinute: v })} fmt={pad2} />
+              </View>
+            </Row>
+            <Text style={st.sub}>{s.outingNotifyHint}</Text>
+          </>
+        )}
       </Section>
 
       <Section title={s.warningNotify}>

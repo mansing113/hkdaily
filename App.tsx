@@ -4,7 +4,8 @@ import { AppState, Pressable, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { WeatherBundle, fetchWarnings, fetchWeather } from './src/api/weather';
 import { syncWarningTask } from './src/background';
-import { checkWarnings, ensureNotifyPermission, scheduleDaily } from './src/briefing';
+import { checkWarnings, ensureNotifyPermission, scheduleDaily, scheduleOutingTip } from './src/briefing';
+import { hapticAlert, hapticTap } from './src/haptics';
 import { t } from './src/i18n';
 import { ForecastScreen, NewsScreen, SavedScreen, SettingsScreen, TodayScreen, WeatherState } from './src/screens';
 import { AppProvider, useApp } from './src/store';
@@ -29,7 +30,7 @@ function useWeather(): WeatherState {
     setLoading(true);
     setError(false);
     try {
-      const d = await fetchWeather(loc.coords, settings.lang);
+      const d = await fetchWeather(loc.coords, settings.lang, settingsRef.current.watchedPlaces);
       last.current = Date.now();
       dataRef.current = d;
       setData(d);
@@ -38,7 +39,11 @@ function useWeather(): WeatherState {
         lang: settings.lang,
         enabled: settingsRef.current.warningNotifyEnabled,
         messages: d.today.warningMessages,
-      }).catch((e) => console.warn('warn check', e));
+      })
+        .then((changes) => {
+          if (changes.length) hapticAlert(settingsRef.current.hapticFeedback);
+        })
+        .catch((e) => console.warn('warn check', e));
     } catch (e) {
       console.warn(e);
       setError(true);
@@ -49,7 +54,7 @@ function useWeather(): WeatherState {
 
   useEffect(() => {
     if (ready && loc.status !== 'locating') refresh();
-  }, [ready, loc.status, refresh]);
+  }, [ready, loc.status, refresh, settings.watchedPlaces]);
 
   // 由背景返嚟 app 就自動更新
   useEffect(() => {
@@ -78,7 +83,7 @@ function useWeather(): WeatherState {
 
 function Main() {
   const { settings, ready } = useApp();
-  const { C, isDark } = useTheme();
+  const { C, isDark, fontScale } = useTheme();
   const s = t(settings.lang);
   const [tab, setTab] = useState<Tab>('today');
   const weather = useWeather();
@@ -88,6 +93,12 @@ function Main() {
     if (!ready) return;
     scheduleDaily(settings, weather.data).catch((e) => console.warn('notify', e));
   }, [ready, settings.notifyEnabled, settings.notifyHour, settings.notifyMinute, settings.lang, weather.data]);
+
+  // 獨立排程「出門一句話提點」通知
+  useEffect(() => {
+    if (!ready) return;
+    scheduleOutingTip(settings, weather.data).catch((e) => console.warn('outing notify', e));
+  }, [ready, settings.outingNotifyEnabled, settings.outingNotifyHour, settings.outingNotifyMinute, settings.lang, weather.data]);
 
   // 警告通知：攞權限＋登記／取消背景檢查
   useEffect(() => {
@@ -104,6 +115,8 @@ function Main() {
     { key: 'settings', label: s.tabSettings, glyph: '⚙︎' },
   ];
 
+  const tabLabelSize = Math.min(Math.round(11 * fontScale), 15);
+
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }} edges={['top']}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
@@ -114,14 +127,24 @@ function Main() {
         {tab === 'saved' && <SavedScreen />}
         {tab === 'settings' && <SettingsScreen weather={weather} />}
       </View>
-      <SafeAreaView edges={['bottom']} style={{ backgroundColor: C.tabBar, borderTopWidth: 0.5, borderTopColor: C.line }}>
-        <View style={{ flexDirection: 'row', paddingTop: 6 }}>
+      <SafeAreaView edges={['bottom']} style={{ backgroundColor: C.tabBar, borderTopWidth: C.borderW || 0.5, borderTopColor: C.line }}>
+        <View style={{ flexDirection: 'row', paddingTop: 6 }} accessibilityRole="tablist">
           {tabs.map((x) => {
             const on = tab === x.key;
             return (
-              <Pressable key={x.key} onPress={() => setTab(x.key)} style={{ flex: 1, alignItems: 'center', paddingVertical: 4 }}>
-                <Text style={{ fontSize: 20, color: on ? C.accent : C.tabIcon }}>{x.glyph}</Text>
-                <Text style={{ fontSize: 11, color: on ? C.accent : C.tabLabel, fontWeight: on ? '700' : '500' }}>{x.label}</Text>
+              <Pressable
+                key={x.key}
+                onPress={() => {
+                  hapticTap(settings.hapticFeedback);
+                  setTab(x.key);
+                }}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: on }}
+                accessibilityLabel={x.label}
+                style={{ flex: 1, alignItems: 'center', paddingVertical: settings.a11yMode ? 8 : 4 }}
+              >
+                <Text style={{ fontSize: settings.a11yMode ? 24 : 20, color: on ? C.accent : C.tabIcon }}>{x.glyph}</Text>
+                <Text style={{ fontSize: tabLabelSize, color: on ? C.accent : C.tabLabel, fontWeight: on ? '700' : '500' }}>{x.label}</Text>
               </Pressable>
             );
           })}
