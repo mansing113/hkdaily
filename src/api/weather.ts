@@ -50,7 +50,48 @@ const num = (s?: string) => {
   return Number.isFinite(n) ? n : undefined;
 };
 
-export type Warning = { code: string; name: string; type?: string };
+/** group = warnsum 嘅類別 key（例如 WTCSGNL / WRAIN），code = 實際信號（例如 TC8NE / WRAINR） */
+export type Warning = { code: string; name: string; type?: string; group: string; actionCode?: string };
+
+/** 由 code 推算類別，用嚟比對升級（warnsum key 缺失時後備） */
+export function warningGroup(code: string): string {
+  if (code.startsWith('TC')) return 'WTCSGNL';
+  if (code.startsWith('WRAIN')) return 'WRAIN';
+  if (code.startsWith('WFIRE')) return 'WFIRE';
+  return code;
+}
+
+/** 同一類別入面嘅嚴重程度：數字越大越嚴重 */
+export function warningLevel(code: string): number {
+  const tc = /^TC(\d+)/.exec(code);
+  if (tc) return Number(tc[1]);
+  switch (code) {
+    case 'WRAINA':
+    case 'WFIREY':
+      return 1;
+    case 'WRAINR':
+    case 'WFIRER':
+      return 2;
+    case 'WRAINB':
+      return 3;
+    default:
+      return 1;
+  }
+}
+
+export function parseWarnsum(warn: any): Warning[] {
+  return Object.entries(warn ?? {})
+    .filter(([, v]: any) => v && v.actionCode !== 'CANCEL')
+    .map(([key, v]: any) => {
+      const code = v.code ?? key;
+      return { code, name: v.name, type: v.type, group: key || warningGroup(code), actionCode: v.actionCode };
+    });
+}
+
+/** 輕量版：淨係攞警告（前景輪詢／背景任務用） */
+export async function fetchWarnings(lang: Lang): Promise<Warning[]> {
+  return parseWarnsum(await getJson<any>(`${OPEN}?dataType=warnsum&lang=${lang}`));
+}
 
 export type ForecastDay = {
   date: string; // YYYYMMDD
@@ -193,9 +234,7 @@ export async function fetchWeather(coords: Coords, lang: Lang): Promise<WeatherB
     psr: d.PSR,
   }));
 
-  const warnings: Warning[] = Object.entries(warn ?? {})
-    .filter(([, v]: any) => v && v.actionCode !== 'CANCEL')
-    .map(([code, v]: any) => ({ code: v.code ?? code, name: v.name, type: v.type }));
+  const warnings = parseWarnsum(warn);
 
   return { today, forecast, forecastSituation: fnd.generalSituation ?? '', warnings };
 }

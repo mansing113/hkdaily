@@ -1,5 +1,7 @@
 import { registerRootComponent } from 'expo';
 
+// 背景任務必須喺 module 頂層定義，所以要喺 App 之前 import
+import './src/background';
 import App from './App';
 
 // registerRootComponent calls AppRegistry.registerComponent('main', () => App);

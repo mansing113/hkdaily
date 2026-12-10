@@ -1,26 +1,54 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
+import * as SecureStore from 'expo-secure-store';
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { Platform } from 'react-native';
 import { Category, NewsItem } from './api/news';
 import { Coords, DEFAULT_COORDS } from './data/stations';
 import { Lang } from './i18n';
+
+export type ThemeMode = 'light' | 'dark' | 'auto';
+export type BriefingStyle = 'anchor' | 'driver' | 'spicy';
+export type LlmProvider = 'none' | 'openai' | 'gemini';
 
 export type Settings = {
   lang: Lang;
   notifyEnabled: boolean;
   notifyHour: number;
   notifyMinute: number;
+  /** 天氣警告即時通知（新警告／升級先通知） */
+  warningNotifyEnabled: boolean;
   homeCategories: Category[];
+  /** 今日頁顯示市場行情卡 */
+  showMarkets: boolean;
+  themeMode: ThemeMode;
   speechRate: number;
+  speechPitch: number;
+  speechVoiceTc?: string;
+  speechVoiceEn?: string;
+  briefingStyle: BriefingStyle;
+  /** 用戶已確認啟用「暴躁街坊微辣版」 */
+  spicyUnlocked: boolean;
+  llmProvider: LlmProvider;
+  /** 留空用預設模型 */
+  llmModel: string;
 };
 
-const DEFAULT_SETTINGS: Settings = {
+export const DEFAULT_SETTINGS: Settings = {
   lang: 'tc',
   notifyEnabled: true,
   notifyHour: 7,
   notifyMinute: 30,
-  homeCategories: ['local', 'international'],
+  warningNotifyEnabled: true,
+  homeCategories: ['local', 'international', 'finance'],
+  showMarkets: true,
+  themeMode: 'auto',
   speechRate: 1.0,
+  speechPitch: 1.0,
+  briefingStyle: 'anchor',
+  spicyUnlocked: false,
+  llmProvider: 'none',
+  llmModel: '',
 };
 
 type LocState = { coords: Coords; status: 'locating' | 'ok' | 'default' };
@@ -34,17 +62,37 @@ type Ctx = {
   isSaved: (id: string) => boolean;
   loc: LocState;
   relocate: () => Promise<void>;
+  /** LLM API Key（存喺 SecureStore，唔會同普通設定一齊明文儲存） */
+  llmKey: string;
+  setLlmKey: (k: string) => Promise<void>;
 };
 
 const AppCtx = createContext<Ctx | null>(null);
-const K_SETTINGS = 'settings.v1';
+export const K_SETTINGS = 'settings.v1';
 const K_SAVED = 'saved.v1';
+const K_LLM_KEY = 'llm.apiKey';
+
+/** 背景任務等無 React 環境都用得 */
+export async function loadSettings(): Promise<Settings> {
+  try {
+    const s = await AsyncStorage.getItem(K_SETTINGS);
+    if (s) return { ...DEFAULT_SETTINGS, ...JSON.parse(s) };
+  } catch {}
+  return DEFAULT_SETTINGS;
+}
+
+const secret = {
+  get: (k: string) => (Platform.OS === 'web' ? AsyncStorage.getItem(k) : SecureStore.getItemAsync(k)),
+  set: (k: string, v: string) => (Platform.OS === 'web' ? AsyncStorage.setItem(k, v) : SecureStore.setItemAsync(k, v)),
+  del: (k: string) => (Platform.OS === 'web' ? AsyncStorage.removeItem(k) : SecureStore.deleteItemAsync(k)),
+};
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [saved, setSaved] = useState<NewsItem[]>([]);
   const [loc, setLoc] = useState<LocState>({ coords: DEFAULT_COORDS, status: 'locating' });
+  const [llmKey, setKeyState] = useState('');
 
   const relocate = useCallback(async () => {
     setLoc((l) => ({ ...l, status: 'locating' }));
@@ -67,8 +115,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (s) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(s) });
         if (b) setSaved(JSON.parse(b));
       } catch {}
+      try {
+        setKeyState((await secret.get(K_LLM_KEY)) ?? '');
+      } catch {}
       setReady(true);
     })();
+    // 初始 loc 已經係 'locating'，呢度只係開始定位（結果喺 await 後先 set）
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     relocate();
   }, [relocate]);
 
@@ -78,6 +131,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       AsyncStorage.setItem(K_SETTINGS, JSON.stringify(next)).catch(() => {});
       return next;
     });
+  }, []);
+
+  const setLlmKey = useCallback(async (k: string) => {
+    const v = k.trim();
+    setKeyState(v);
+    try {
+      if (v) await secret.set(K_LLM_KEY, v);
+      else await secret.del(K_LLM_KEY);
+    } catch (e) {
+      console.warn('llm key', e);
+    }
   }, []);
 
   const toggleSaved = useCallback((item: NewsItem) => {
@@ -91,7 +155,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const isSaved = useCallback((id: string) => saved.some((x) => x.id === id), [saved]);
 
   return (
-    <AppCtx.Provider value={{ ready, settings, update, saved, toggleSaved, isSaved, loc, relocate }}>
+    <AppCtx.Provider value={{ ready, settings, update, saved, toggleSaved, isSaved, loc, relocate, llmKey, setLlmKey }}>
       {children}
     </AppCtx.Provider>
   );

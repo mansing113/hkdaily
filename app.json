@@ -5,7 +5,7 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.mansing113.hkdaily",
@@ -39,7 +39,9 @@
           "locationWhenInUsePermission": "用你嘅位置揀最近嘅天文台氣象站，顯示你附近嘅天氣。"
         }
       ],
-      "expo-notifications"
+      "expo-notifications",
+      "expo-background-task",
+      "expo-secure-store"
     ],
     "owner": "mansing113",
     "extra": {

@@ -1,22 +1,15 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
 import React from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, Text, View } from 'react-native';
+import { MarketQuote, fmtChange, fmtPrice } from './api/finance';
 import { NewsItem, timeAgo } from './api/news';
 import { WeatherBundle, iconUrl, warningColor } from './api/weather';
 import { Lang, t } from './i18n';
 import { useApp } from './store';
+import { useTheme } from './theme';
 
-export const C = {
-  bg: '#f2f4f7',
-  card: '#ffffff',
-  text: '#111827',
-  sub: '#6b7280',
-  line: '#e5e7eb',
-  accent: '#0a6cff',
-  warm: '#f87171',
-  cool: '#60a5fa',
-};
+export { useTheme } from './theme';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -42,6 +35,7 @@ export function WeatherCard({ data, lang }: { data: WeatherBundle; lang: Lang })
   const u = td.updated;
   const upd = `${pad(u.getMonth() + 1)}/${pad(u.getDate())} ${pad(u.getHours())}:${pad(u.getMinutes())}`;
   const uvDesc = td.uv ? s.uvLevels[String(td.uv.desc).toLowerCase()] ?? td.uv.desc : '';
+  const { st } = useTheme();
 
   return (
     <LinearGradient colors={skyColors(td.icon)} style={st.wcard}>
@@ -94,6 +88,7 @@ export function WeatherCard({ data, lang }: { data: WeatherBundle; lang: Lang })
 export function WarningBanner({ data, lang }: { data: WeatherBundle; lang: Lang }) {
   const s = t(lang);
   const [open, setOpen] = React.useState(false);
+  const { st, isDark } = useTheme();
   if (!data.warnings.length) return null;
   return (
     <Pressable onPress={() => setOpen(!open)} style={[st.card, { borderLeftWidth: 5, borderLeftColor: warningColor(data.warnings[0].code) }]}>
@@ -102,6 +97,7 @@ export function WarningBanner({ data, lang }: { data: WeatherBundle; lang: Lang 
         {data.warnings.map((w) => (
           <View key={w.code} style={[st.pill, { backgroundColor: warningColor(w.code) }]}>
             <Text style={{ color: '#fff', fontWeight: '600' }}>{w.name}</Text>
+            {isDark && warningColor(w.code) === '#111' ? <View style={{ position: 'absolute', inset: 0, borderRadius: 999, borderWidth: 1, borderColor: '#4b5563' }} /> : null}
           </View>
         ))}
       </View>
@@ -113,6 +109,7 @@ export function WarningBanner({ data, lang }: { data: WeatherBundle; lang: Lang 
 }
 
 export function Tile({ label, value, sub, color }: { label: string; value: string; sub?: string; color?: string }) {
+  const { st } = useTheme();
   return (
     <View style={st.tile}>
       <Text style={st.tileLabel}>{label}</Text>
@@ -134,6 +131,7 @@ export function aqhiColor(v?: string) {
 export function NewsRow({ item, lang, compact }: { item: NewsItem; lang: Lang; compact?: boolean }) {
   const { isSaved, toggleSaved } = useApp();
   const saved = isSaved(item.id);
+  const { C, st } = useTheme();
   return (
     <Pressable
       onPress={() => WebBrowser.openBrowserAsync(item.link)}
@@ -147,13 +145,14 @@ export function NewsRow({ item, lang, compact }: { item: NewsItem; lang: Lang; c
         </Text>
       </View>
       <Pressable hitSlop={12} onPress={() => toggleSaved(item)} style={{ paddingLeft: 12 }}>
-        <Text style={{ fontSize: 22, color: saved ? '#f59e0b' : '#9ca3af' }}>{saved ? '★' : '☆'}</Text>
+        <Text style={{ fontSize: 22, color: saved ? '#f59e0b' : C.tabIcon }}>{saved ? '★' : '☆'}</Text>
       </Pressable>
     </Pressable>
   );
 }
 
 export function Section({ title, children, right }: { title: string; children: React.ReactNode; right?: React.ReactNode }) {
+  const { st } = useTheme();
   return (
     <View style={st.card}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
@@ -166,6 +165,7 @@ export function Section({ title, children, right }: { title: string; children: R
 }
 
 export function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
+  const { st } = useTheme();
   return (
     <Pressable onPress={onPress} style={[st.chip, active && st.chipOn]}>
       <Text style={[st.chipText, active && { color: '#fff' }]}>{label}</Text>
@@ -173,39 +173,43 @@ export function Chip({ label, active, onPress }: { label: string; active: boolea
   );
 }
 
-export const st = StyleSheet.create({
-  wcard: { borderRadius: 24, padding: 18, marginHorizontal: 16, marginTop: 8 },
-  wDate: { color: '#fff', textAlign: 'center', fontSize: 16 },
-  wPlace: { color: '#fff', textAlign: 'center', fontSize: 16, marginTop: 2 },
-  wMain: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginVertical: 6 },
-  wIcon: { width: 56, height: 56, marginRight: 6 },
-  wTemp: { color: '#fff', fontSize: 72, fontWeight: '300', letterSpacing: -2 },
-  wUnit: { color: '#fff', fontSize: 22, marginTop: 8 },
-  wMinMax: { color: '#fff', fontSize: 15, marginTop: 4 },
-  wRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
-  wSmall: { color: '#fff', fontSize: 15 },
-  wTiny: { color: 'rgba(255,255,255,0.85)', fontSize: 12 },
-  wFoot: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12,
-    paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: 'rgba(255,255,255,0.5)',
-  },
-  card: { backgroundColor: C.card, borderRadius: 16, padding: 14, marginHorizontal: 16, marginTop: 12 },
-  h1: { fontSize: 30, fontWeight: '700', color: C.text, marginHorizontal: 16, marginTop: 8 },
-  h3: { fontSize: 17, fontWeight: '700', color: C.text },
-  body: { fontSize: 15, color: C.text, lineHeight: 22 },
-  sub: { fontSize: 13, color: C.sub },
-  pill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
-  tile: { flex: 1, backgroundColor: C.card, borderRadius: 16, padding: 12 },
-  tileLabel: { fontSize: 12, color: C.sub },
-  tileValue: { fontSize: 22, fontWeight: '700', color: C.text, marginTop: 2 },
-  tileSub: { fontSize: 12, color: C.sub, marginTop: 2 },
-  newsRow: { flexDirection: 'row', paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line },
-  newsTitle: { fontSize: 16, fontWeight: '600', color: C.text, lineHeight: 22 },
-  newsSum: { fontSize: 14, color: C.sub, marginTop: 4, lineHeight: 20 },
-  newsMeta: { fontSize: 12, color: C.sub, marginTop: 4 },
-  chip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, backgroundColor: '#e5e7eb', marginRight: 8 },
-  chipOn: { backgroundColor: C.accent },
-  chipText: { fontSize: 14, color: C.text, fontWeight: '600' },
-  btn: { backgroundColor: C.accent, borderRadius: 14, paddingVertical: 13, alignItems: 'center', marginHorizontal: 16, marginTop: 12 },
-  btnText: { color: '#fff', fontSize: 16, fontWeight: '700' },
-});
+/** 市場行情卡：恒指、國指、恒生科指、美元/港元（升綠跌紅） */
+export function MarketCard({ quotes, lang, error, embedded }: { quotes: MarketQuote[] | null; lang: Lang; error?: boolean; embedded?: boolean }) {
+  const { C, st } = useTheme();
+  const s = t(lang);
+  const stale = quotes?.some((q) => q.stale);
+  const times = (quotes ?? []).map((q) => q.time).filter(Boolean).sort() as string[];
+  const latest = times.length ? new Date(times[times.length - 1]) : null;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const body = (
+    <>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Text style={st.h3}>{s.markets}</Text>
+        <Text style={st.sub}>
+          {stale ? `${s.marketStale} · ` : ''}
+          {latest ? `${s.updated} ${pad(latest.getMonth() + 1)}/${pad(latest.getDate())} ${pad(latest.getHours())}:${pad(latest.getMinutes())}` : ''}
+        </Text>
+      </View>
+      {!quotes && !error && <ActivityIndicator color={C.sub} style={{ margin: 10 }} />}
+      {!quotes && error && <Text style={[st.sub, { marginTop: 8 }]}>{s.marketUnavailable}</Text>}
+      {quotes && (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+          {quotes.map((q) => {
+            const color = q.change === undefined || q.change === 0 ? C.sub : q.change > 0 ? C.up : C.down;
+            const arrow = q.change === undefined || q.change === 0 ? '' : q.change > 0 ? '▲ ' : '▼ ';
+            return (
+              <View key={q.key} style={st.mTile}>
+                <Text style={st.tileLabel}>{s.marketNames[q.key]}</Text>
+                <Text style={[st.tileValue, { fontSize: 19 }]}>{fmtPrice(q)}</Text>
+                <Text style={{ fontSize: 12, color, marginTop: 2, fontWeight: '600' }} numberOfLines={1}>
+                  {arrow}{fmtChange(q)}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      )}
+    </>
+  );
+  return embedded ? <View style={{ paddingTop: 10, paddingBottom: 6 }}>{body}</View> : <View style={st.card}>{body}</View>;
+}
